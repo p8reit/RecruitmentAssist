@@ -9,6 +9,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from recruitmentassist.identity import lookup, lookup_main, authorized
 from recruitmentassist.report import report, registration
+from recruitmentassist.acceptance import acceptance_text, can_post
 
 logger = logging.getLogger(__name__)
 
@@ -158,8 +159,11 @@ class RecruitmentAssistCog(commands.Cog):
             logger.error('Recruitment report failed: %s',type(exc).__name__)
             await reply(ctx,'Recruitment report unavailable; check server logs.')
 
-    @recruitment.command(name='accept', description='Copy the configured acceptance template')
-    async def accept(self, ctx: discord.ApplicationContext, corporation: discord.Option(str) = None):
+    @recruitment.command(name='accept', description='Post or copy the configured acceptance template')
+    async def accept(self, ctx: discord.ApplicationContext,
+                     corporation: discord.Option(str) = None,
+                     channel: discord.Option(discord.TextChannel, description='Acceptance destination (defaults to current channel)') = None,
+                     post: discord.Option(bool, description='Post to channel instead of returning a private copy') = True):
         await ctx.defer(ephemeral=True)
         if not await permitted(ctx):
             return await reply(ctx,'Recruiter authorization required.')
@@ -168,9 +172,28 @@ class RecruitmentAssistCog(commands.Cog):
             return await reply(ctx,'Invalid corporation ticker.')
         root = Path(getattr(settings,'RECRUITMENT_TEMPLATE_DIR',Path.home()/'.config/recruitmentassist/templates'))
         try:
-            await copyable(ctx,(root/(corp+'.md')).read_text())
-        except OSError:
-            await reply(ctx,'Acceptance template not configured.')
+            text = (root/(corp+'.md')).read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            return await reply(ctx,'Acceptance template not configured or unreadable.')
+        if not text.strip():
+            return await reply(ctx,'Acceptance template is empty.')
+        if not post:
+            return await copyable(ctx,text)
+        destination = channel or ctx.channel
+        if not isinstance(destination, discord.TextChannel) or not can_post(destination,ctx.author,ctx.guild.me,ctx.guild.id):
+            return await reply(ctx,'Both recruiter and bot need permission to view and send messages in the destination text channel.')
+        try:
+            acceptance_text(text)
+        except ValueError as exc:
+            return await reply(ctx,str(exc))
+        if not await permitted(ctx):
+            return await reply(ctx,'Authorization changed.')
+        try:
+            await destination.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            return await reply(ctx,'Acceptance message could not be posted. Check the channel permissions before retrying.')
+        await reply(ctx,f'Acceptance message posted in {destination.mention}.')
+
 
     @recruitment.command(name='diagnose', description='Inspect applicant matching')
     async def diagnose(self, ctx: discord.ApplicationContext, channel: discord.Option(discord.TextChannel) = None, applicant: discord.Option(discord.User) = None,
