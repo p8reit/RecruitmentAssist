@@ -7,7 +7,7 @@ import discord
 from discord.ext import commands
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from recruitmentassist.identity import lookup, authorized
+from recruitmentassist.identity import lookup, lookup_main, authorized
 from recruitmentassist.report import report, registration
 
 logger = logging.getLogger(__name__)
@@ -42,15 +42,19 @@ class RecruitmentAssistCog(commands.Cog):
 
     recruitment = discord.SlashCommandGroup('recruitment', 'Recruitment reports', guild_ids=[int(settings.DISCORD_GUILD_ID)])
 
-    async def collect(self, ctx, channel, applicant):
+    async def collect(self, ctx, channel, applicant, main=None, discord_name=None):
         channel = channel or ctx.channel
         if not readable(channel, ctx.author) or channel.guild.id != ctx.guild.id or not readable(channel, ctx.guild.me):
             raise ValueError('Ticket history is not accessible to both recruiter and bot.')
         categories = getattr(settings, 'RECRUITMENT_TICKET_CATEGORY_IDS', []) + getattr(settings, 'RECRUITMENT_TRACKING_CATEGORY_IDS', [])
         if channel.category_id not in categories:
-            raise ValueError('Channel is outside configured recruitment categories.')
+            raise ValueError(f'Channel is outside configured recruitment categories. Parent category ID: {channel.category_id}.')
         messages = [m async for m in channel.history(limit=500)]
-        ids = {m.author.id for m in messages if not m.author.bot}
+        if len(messages) == 500:
+            first = [m async for m in channel.history(limit=50, oldest_first=True)]
+            messages = list({m.id: m for m in messages + first}.values())
+        people = {m.author.id: m.author for m in messages if not m.author.bot}
+        ids = set(people)
         ids.update(u.id for m in messages for u in m.mentions if not u.bot)
         if applicant:
             if applicant.id not in ids:
@@ -60,13 +64,29 @@ class RecruitmentAssistCog(commands.Cog):
             ids.discard(ctx.author.id)
             ids = {uid for uid in ids if not await sync_to_async(authorized)(uid)}
         accounts = await sync_to_async(lookup)(ids)
-        if len(accounts) != 1 or not accounts[0]['main']:
-            raise ValueError('Applicant identity is missing or ambiguous. Select applicant explicitly; an Auth main is required.')
-        account = accounts[0]
-        member = ctx.guild.get_member(account['uid']) or await self.bot.fetch_user(account['uid'])
+        if main and main.strip():
+            # Require explicit confirmation before retrieving an unlinked account.
+            if not discord_name and not applicant:
+                raise ValueError('For main override, provide applicant or discord_name to confirm identity.')
+            account = await sync_to_async(lookup_main)(main, ids if applicant else ())
+            if applicant and account['uid'] != applicant.id:
+                raise ValueError('Selected applicant is not linked to this main. Use main and discord_name for historical recovery.')
+        elif len(accounts) == 1 and accounts[0]['main'] and len(ids) == 1:
+            account = accounts[0]
+        else:
+            raise ValueError('Applicant identity missing or ambiguous. Select applicant, or supply main and discord_name for a departed applicant.')
+        uid = account['uid']
+        member = ctx.guild.get_member(uid) or people.get(uid) if uid else None
+        if uid and member is None:
+            try:
+                member = await self.bot.fetch_user(uid)
+            except discord.HTTPException:
+                pass
+        username = discord_name.strip() if discord_name and discord_name.strip() else (member.name if member else None)
+        if not username:
+            raise ValueError('Discord username unavailable. Supply discord_name.')
         current = dict(account['characters'])
-        current[account['main'][0]] = account['main'][1]
-        historical = {cid: name for cid, name in account['historical'] if cid not in current}
+        historical = {cid: name for cid, name in account['historical'] if cid not in current and cid != account['main'][0]}
         native_count = len(historical)
         event_channel = ctx.guild.get_channel(getattr(settings,'RECRUITMENT_AUTH_EVENTS_CHANNEL_ID',0))
         sources = [channel]
@@ -82,7 +102,7 @@ class RecruitmentAssistCog(commands.Cog):
                         if e.title != 'New Character Registered':
                             continue
                         event = registration(e.description or '')
-                        if event and event[0][0] == account['main'][0] and event[1][0] not in current:
+                        if event and event[0][0] == account['main'][0] and event[1][0] not in current and event[1][0] != account['main'][0]:
                             historical.setdefault(event[1][0], event[1][1])
         tracking = []
         main_id, main_name = account['main']
@@ -109,19 +129,21 @@ class RecruitmentAssistCog(commands.Cog):
                     break
         if not all(readable(ctx.guild.get_channel(c.id), ctx.author) and readable(ctx.guild.get_channel(c.id), ctx.guild.me) for c in sources):
             raise ValueError('Source channel permissions changed. Run the command again.')
-        return account, member.name, current, historical, notes, len(messages), native_count
+        return account, username, current, historical, notes, len(messages), native_count
 
     @recruitment.command(name='reject', description='Prepare a private rejection report')
     async def reject(self, ctx: discord.ApplicationContext,
                      channel: discord.Option(discord.TextChannel, description='Applicant ticket') = None,
                      applicant: discord.Option(discord.User, description='Applicant override') = None,
                      corporation: discord.Option(str) = None,
-                     reason: discord.Option(str, description='Recruiter-approved rejection summary') = None):
+                     reason: discord.Option(str, description='Recruiter-approved rejection summary') = None,
+                     main: discord.Option(str, description='Confirmed historical main') = None,
+                     discord_name: discord.Option(str, description='Confirmed Discord username') = None):
         await ctx.defer(ephemeral=True)
         try:
             if not await permitted(ctx):
                 return await reply(ctx,'Recruiter authorization required.')
-            account, username, current, historical, notes, count, native_count = await self.collect(ctx, channel, applicant)
+            account, username, current, historical, notes, count, native_count = await self.collect(ctx, channel, applicant, main, discord_name)
             if not await permitted(ctx):
                 return await reply(ctx,'Authorization changed.')
             if not reason or not reason.strip():
@@ -130,6 +152,8 @@ class RecruitmentAssistCog(commands.Cog):
             corp = corporation or getattr(settings,'RECRUITMENT_DEFAULT_CORPORATION','')
             if not corp:
                 return await reply(ctx,'Specify corporation.')
+            if account.get('recovered') or discord_name:
+                await reply(ctx, 'Manual identity override: confirm the main, Discord name and historical associations before sharing.')
             await copyable(ctx, report(corp, account['main'][1], username, current.values(), reason, historical.values()))
         except ValueError as exc:
             await reply(ctx,str(exc))
@@ -152,12 +176,14 @@ class RecruitmentAssistCog(commands.Cog):
             await reply(ctx,'Acceptance template not configured.')
 
     @recruitment.command(name='diagnose', description='Inspect applicant matching')
-    async def diagnose(self, ctx: discord.ApplicationContext, channel: discord.Option(discord.TextChannel) = None, applicant: discord.Option(discord.User) = None):
+    async def diagnose(self, ctx: discord.ApplicationContext, channel: discord.Option(discord.TextChannel) = None, applicant: discord.Option(discord.User) = None,
+                       main: discord.Option(str, description='Confirmed historical main') = None,
+                       discord_name: discord.Option(str, description='Confirmed Discord username') = None):
         await ctx.defer(ephemeral=True)
         try:
             if not await permitted(ctx, admin=True):
                 return await reply(ctx,'Recruiter authorization required.')
-            account, username, current, historical, notes, count, native_count = await self.collect(ctx,channel,applicant)
+            account, username, current, historical, notes, count, native_count = await self.collect(ctx,channel,applicant,main,discord_name)
             if not await permitted(ctx, admin=True):
                 return await reply(ctx,'Authorization changed.')
             await reply(ctx,f"Ticket messages inspected: {count}\nMain: {account['main'][1]}\nDiscord: {username}\nCurrent characters: {len(current)}\nHistorical associations: {len(historical)} (Auth records: {native_count})\nRecruiter notes found: {len(notes)}")

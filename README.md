@@ -1,4 +1,4 @@
-# RecruitmentAssist 0.1.0a2
+# RecruitmentAssist 0.1.0a3
 
 Read-only Alliance Auth / AuthBot alpha. No automatic posts, DMs, external AI or new ESI scopes.
 
@@ -21,4 +21,4 @@ Acceptance templates: ~/.config/recruitmentassist/templates/AEVIC.md, or configu
 /recruitment diagnose [channel] [applicant] identifies current Auth account.
 /recruitment reject [channel] [applicant] [corporation] [reason] returns copyable Markdown. Without reason it shows recent authorized recruiter notes and asks for a confirmed summary. /recruitment accept [corporation] reads the template.
 
-Alpha limitations: requires a current Auth main and Discord association; native OwnershipRecord associations are included separately from current ownership; historical Discord events are supplemental only, matched to current main ID and trusted sender. Ticket and tracking searches limited to 500 messages each; registration lookup limited to 2,000 events in 90 days. Exact tracking channel slug plus explicit identity evidence required. Dyno events and direct ESI enrichment not implemented. No automated narrative generation. Validate model paths and Pycord registration against the live installation. Do not publish private recruitment data in source control.
+Alpha limitations: automatic matching requires a unique non-recruiter participant with an Auth main; departed applicants can use explicit main and discord_name. Unlinked historical ownership is never represented as current ownership. Multiple owners are rejected unless a selected linked applicant resolves ambiguity; native OwnershipRecord associations are included separately from current ownership; historical Discord events are supplemental only, matched to current main ID and trusted sender. Ticket and tracking searches limited to 500 messages each; registration lookup limited to 2,000 events in 90 days. Exact tracking channel slug plus explicit identity evidence required. Dyno events and direct ESI enrichment not implemented. No automated narrative generation. Validate model paths and Pycord registration against the live installation. Do not publish private recruitment data in source control.
