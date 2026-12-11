@@ -10,6 +10,7 @@ from django.conf import settings
 from recruitmentassist.identity import lookup, lookup_main, authorized
 from recruitmentassist.report import report, registration
 from recruitmentassist.acceptance import acceptance_text, can_post
+from recruitmentassist.ticket import choose_applicant, owner_ids, main_names
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ class RecruitmentAssistCog(commands.Cog):
 
     recruitment = discord.SlashCommandGroup('recruitment', 'Recruitment reports', guild_ids=[int(settings.DISCORD_GUILD_ID)])
 
-    async def collect(self, ctx, channel, applicant, main=None, discord_name=None):
+    async def collect(self, ctx, channel, applicant, main=None, discord_name=None, *, partial=False):
         channel = channel or ctx.channel
         if not readable(channel, ctx.author) or channel.guild.id != ctx.guild.id or not readable(channel, ctx.guild.me):
             raise ValueError('Ticket history is not accessible to both recruiter and bot.')
@@ -52,37 +53,64 @@ class RecruitmentAssistCog(commands.Cog):
             first = [m async for m in channel.history(limit=50, oldest_first=True)]
             messages = list({m.id: m for m in messages + first}.values())
         people = {m.author.id: m.author for m in messages if not m.author.bot}
-        ids = set(people)
-        ids.update(u.id for m in messages for u in m.mentions if not u.bot)
-        if applicant:
-            if applicant.id not in ids:
-                raise ValueError('Selected applicant was not found in this ticket.')
-            ids = {applicant.id}
-        else:
-            ids.discard(ctx.author.id)
-            ids = {uid for uid in ids if not await sync_to_async(authorized)(uid)}
-        accounts = await sync_to_async(lookup)(ids)
-        if main and main.strip():
-            # Require explicit confirmation before retrieving an unlinked account.
-            if not discord_name and not applicant:
-                raise ValueError('For main override, provide applicant or discord_name to confirm identity.')
-            account = await sync_to_async(lookup_main)(main, ids if applicant else ())
-            if applicant and account['uid'] != applicant.id:
-                raise ValueError('Selected applicant is not linked to this main. Use main and discord_name for historical recovery.')
-        elif len(accounts) == 1 and accounts[0]['main'] and len(ids) == 1:
-            account = accounts[0]
-        else:
-            raise ValueError('Applicant identity missing or ambiguous. Select applicant, or supply main and discord_name for a departed applicant.')
-        uid = account['uid']
-        member = ctx.guild.get_member(uid) or people.get(uid) if uid else None
+        mentions = {u.id: u for m in messages for u in m.mentions if not u.bot}
+        trusted = set(getattr(settings, 'RECRUITMENT_TICKET_BOT_IDS', []))
+        owners = owner_ids(channel.topic or '')
+        for m in sorted(messages, key=lambda m: m.created_at)[:50]:
+            if m.author.id in trusted and m.author.bot:
+                owners.update(owner_ids(m.content))
+                for embed in m.embeds:
+                    owners.update(owner_ids(embed.description))
+                    for field in embed.fields:
+                        owners.update(owner_ids(f'{field.name}: {field.value}'))
+        ids = set(people) | set(mentions) | owners
+        staff = {ctx.author.id}
+        for uid in ids:
+            if await sync_to_async(authorized)(uid):
+                staff.add(uid)
+        uid, identity_source = choose_applicant(set(people)-staff, set(mentions)-staff,
+                                                owners-staff, applicant.id if applicant else None)
+        accounts = await sync_to_async(lookup)([uid]) if uid else []
+        account = accounts[0] if len(accounts) == 1 else None
+        linked = bool(account)
+        member = (ctx.guild.get_member(uid) or people.get(uid) or mentions.get(uid)) if uid else None
         if uid and member is None:
             try:
                 member = await self.bot.fetch_user(uid)
             except discord.HTTPException:
                 pass
         username = discord_name.strip() if discord_name and discord_name.strip() else (member.name if member else None)
+        candidates = main_names([m.content for m in messages if uid and m.author.id == uid])
+        issue = None
+        if main and main.strip():
+            if not username:
+                issue = 'Supply discord_name to confirm the applicant.'
+            else:
+                try:
+                    recovered = await sync_to_async(lookup_main)(main, [uid] if linked else [])
+                    if linked and recovered['uid'] != uid:
+                        raise ValueError('Main conflicts with the linked Auth account.')
+                    account = recovered
+                except ValueError as exc:
+                    issue = str(exc)
+        elif not account or not account['main']:
+            if len(candidates) == 1:
+                issue = f'Ticket main candidate: {candidates[0]}. Confirm with main: before recovering historical ownership.'
+            else:
+                issue = 'Main unavailable or ambiguous. Supply main: with the confirmed EVE character name.'
+        if not uid and not (main and discord_name):
+            issue = identity_source
         if not username:
-            raise ValueError('Discord username unavailable. Supply discord_name.')
+            issue = (issue or '') + ' Discord username unavailable; supply discord_name.'
+        info = dict(uid=uid, username=username, source=identity_source, linked=linked,
+                    candidates=candidates, participants=len(ids), issue=issue)
+        if issue or not account or not account['main']:
+            if partial:
+                if not readable(ctx.guild.get_channel(channel.id), ctx.author) or not readable(ctx.guild.get_channel(channel.id), ctx.guild.me):
+                    raise ValueError('Source channel permissions changed.')
+                return None, info, {}, {}, [], len(messages), 0
+            raise ValueError(f'Discord: {username or "Unknown"} | ID: {uid or "Unknown"}. {issue or "Main unavailable."}')
+        account['ticket_identity'] = info
         current = dict(account['characters'])
         historical = {cid: name for cid, name in account['historical'] if cid not in current and cid != account['main'][0]}
         native_count = len(historical)
@@ -152,7 +180,7 @@ class RecruitmentAssistCog(commands.Cog):
                 return await reply(ctx,'Specify corporation.')
             if account.get('recovered') or discord_name:
                 await reply(ctx, 'Manual identity override: confirm the main, Discord name and historical associations before sharing.')
-            await copyable(ctx, report(corp, account['main'][1], username, current.values(), reason, historical.values()))
+            await copyable(ctx, report(corp, account['main'][1], username, current.values(), reason, historical.values(), current_known=bool(account['uid'])))
         except ValueError as exc:
             await reply(ctx,str(exc))
         except Exception as exc:
@@ -203,10 +231,24 @@ class RecruitmentAssistCog(commands.Cog):
         try:
             if not await permitted(ctx, admin=True):
                 return await reply(ctx,'Recruiter authorization required.')
-            account, username, current, historical, notes, count, native_count = await self.collect(ctx,channel,applicant,main,discord_name)
+            account, username, current, historical, notes, count, native_count = await self.collect(ctx,channel,applicant,main,discord_name,partial=True)
             if not await permitted(ctx, admin=True):
                 return await reply(ctx,'Authorization changed.')
-            await reply(ctx,f"Ticket messages inspected: {count}\nMain: {account['main'][1]}\nDiscord: {username}\nCurrent characters: {len(current)}\nHistorical associations: {len(historical)} (Auth records: {native_count})\nRecruiter notes found: {len(notes)}")
+            info = account['ticket_identity'] if account else username
+            lines = [f"Ticket messages inspected: {count}",
+                     f"Participants: {info['participants']}",
+                     f"Discord: {info['username'] or 'Unknown'}",
+                     f"Discord ID: {info['uid'] or 'Unknown'}",
+                     f"Identity source: {info['source']}",
+                     f"Auth Discord association: {'Found' if info['linked'] else 'Not found'}"]
+            if account:
+                lines.extend([f"Main: {account['main'][1]}",
+                              f"Current characters: {len(current)}",
+                              f"Historical associations: {len(historical)} (Auth records: {native_count})",
+                              f"Recruiter notes found: {len(notes)}"])
+            else:
+                lines.append(info['issue'] or 'Character identity incomplete.')
+            await reply(ctx,"\n".join(lines))
         except ValueError as exc:
             await reply(ctx,str(exc))
         except Exception as exc:

@@ -13,12 +13,12 @@ def registration(text):
     return (int(a[0][1]), a[0][0]), (int(b[0][1]), b[0][0])
 
 
-def report(corporation, main, username, alts, reason, historical=()):
+def report(corporation, main, username, alts, reason, historical=(), *, current_known=True):
     def clean(value):
         return ' '.join(str(value).split()).replace(chr(96), "'")
     names = sorted({clean(n) for n in alts if n.casefold() != main.casefold()}, key=str.casefold)
     previous = sorted({clean(n) for n in historical if n.casefold() not in {x.casefold() for x in [main, *names]}}, key=str.casefold)
-    lines = [f'{clean(corporation)} is rejecting an application from {clean(main)}. {clean(reason)}', '', '**Main:**', clean(main), '', '**Discord:**', clean(username), '', '**Alts:**', *(names or ['None currently registered'])]
+    lines = [f'{clean(corporation)} is rejecting an application from {clean(main)}. {clean(reason)}', '', '**Main:**', clean(main), '', '**Discord:**', clean(username), '', '**Alts:**', *(names or ['None currently registered' if current_known else 'Current ownership unknown'])]
     if previous:
         lines += ['', '**Historical associations (not current ownership):**', *previous]
     return '\n'.join(lines)
