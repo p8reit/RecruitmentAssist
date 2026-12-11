@@ -1,0 +1,24 @@
+# RecruitmentAssist 0.1.0a2
+
+Read-only Alliance Auth / AuthBot alpha. No automatic posts, DMs, external AI or new ESI scopes.
+
+Install into the Auth venv with pip --no-deps --no-build-isolation, add recruitmentassist to INSTALLED_APPS, configure settings below, validate cog loading, restart AuthBot and sync commands.
+
+Required local settings (replace empty lists with verified IDs):
+
+```python
+RECRUITMENT_ALLOWED_GROUP_IDS = []
+RECRUITMENT_ADMIN_GROUP_IDS = []
+RECRUITMENT_TICKET_CATEGORY_IDS = []
+RECRUITMENT_TRACKING_CATEGORY_IDS = []
+RECRUITMENT_AUTH_EVENTS_CHANNEL_ID = 0
+RECRUITMENT_AUTH_EVENT_AUTHOR_IDS = []
+RECRUITMENT_DEFAULT_CORPORATION = 'AEVIC'
+```
+
+Acceptance templates: ~/.config/recruitmentassist/templates/AEVIC.md, or configure RECRUITMENT_TEMPLATE_DIR.
+
+/recruitment diagnose [channel] [applicant] identifies current Auth account.
+/recruitment reject [channel] [applicant] [corporation] [reason] returns copyable Markdown. Without reason it shows recent authorized recruiter notes and asks for a confirmed summary. /recruitment accept [corporation] reads the template.
+
+Alpha limitations: requires a current Auth main and Discord association; native OwnershipRecord associations are included separately from current ownership; historical Discord events are supplemental only, matched to current main ID and trusted sender. Ticket and tracking searches limited to 500 messages each; registration lookup limited to 2,000 events in 90 days. Exact tracking channel slug plus explicit identity evidence required. Dyno events and direct ESI enrichment not implemented. No automated narrative generation. Validate model paths and Pycord registration against the live installation. Do not publish private recruitment data in source control.
