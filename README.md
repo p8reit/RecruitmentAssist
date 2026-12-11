@@ -1,4 +1,4 @@
-# RecruitmentAssist 0.1.0a3
+# RecruitmentAssist 0.1.0a4
 
 Read-only Alliance Auth / AuthBot alpha. No automatic posts, DMs, external AI or new ESI scopes.
 
@@ -9,12 +9,13 @@ Required local settings (replace empty lists with verified IDs):
 ```python
 RECRUITMENT_ALLOWED_GROUP_IDS = []
 RECRUITMENT_ADMIN_GROUP_IDS = []
-RECRUITMENT_TICKET_CATEGORY_IDS = []
 RECRUITMENT_TRACKING_CATEGORY_IDS = []
 RECRUITMENT_AUTH_EVENTS_CHANNEL_ID = 0
 RECRUITMENT_AUTH_EVENT_AUTHOR_IDS = []
 RECRUITMENT_DEFAULT_CORPORATION = 'AEVIC'
 ```
+
+Commands may run in any channel in the configured Discord guild. Ticket collection supports text channels readable by both recruiter and bot, regardless of category. Recruitment/diagnostic group authorization still applies. Tracking categories remain configured for supplemental ticket discovery only. The old RECRUITMENT_TICKET_CATEGORY_IDS setting is no longer used.
 
 Acceptance templates: ~/.config/recruitmentassist/templates/AEVIC.md, or configure RECRUITMENT_TEMPLATE_DIR.
 

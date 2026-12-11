@@ -46,9 +46,6 @@ class RecruitmentAssistCog(commands.Cog):
         channel = channel or ctx.channel
         if not readable(channel, ctx.author) or channel.guild.id != ctx.guild.id or not readable(channel, ctx.guild.me):
             raise ValueError('Ticket history is not accessible to both recruiter and bot.')
-        categories = getattr(settings, 'RECRUITMENT_TICKET_CATEGORY_IDS', []) + getattr(settings, 'RECRUITMENT_TRACKING_CATEGORY_IDS', [])
-        if channel.category_id not in categories:
-            raise ValueError(f'Channel is outside configured recruitment categories. Parent category ID: {channel.category_id}.')
         messages = [m async for m in channel.history(limit=500)]
         if len(messages) == 500:
             first = [m async for m in channel.history(limit=50, oldest_first=True)]
