@@ -1,4 +1,4 @@
-# RecruitmentAssist 0.2.0a1
+# RecruitmentAssist 0.2.0a2
 
 Alliance Auth / AuthBot alpha. Rejection reports remain private and read-only. Acceptance templates may be posted by explicit command invocation. No DMs, external AI or new ESI scopes.
 
@@ -54,3 +54,5 @@ A failed creation retains the unique active reservation to prevent duplicates;
 an administrator must inspect and reconcile partial resources before clearing it.
 No automatic cleanup of orphaned channels. Do not deploy before migration,
 permission isolation and restart tests pass. Keep Ticket Tool enabled during tests.
+
+0.2.0a2 defers persistent view registration to the running event loop. The startup lifecycle regression test requires the AuthBot runtime dependencies. No new migration is needed.
