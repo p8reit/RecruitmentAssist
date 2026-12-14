@@ -149,7 +149,7 @@ class WorkflowCog(commands.Cog):
             raise ValueError("Staff cannot open applicant tickets from this panel.")
         case, created = await db(store.reserve)(guild.id, member.id)
         if not created:
-            existing = guild.get_channel(case.ticket_channel_id)
+            existing = guild.get_channel(case.ticket_channel_id) if case.ticket_channel_id else None
             text = f"Your existing ticket: {existing.mention}" if existing and existing.permissions_for(member).view_channel else "An application is already reserved. Contact recruitment."
             return await interaction.followup.send(text, ephemeral=True)
         # Persist each resource as soon as Discord returns it. Failed reservations
@@ -159,7 +159,7 @@ class WorkflowCog(commands.Cog):
                       member: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, create_public_threads=False, create_private_threads=False)}
         for role in roles:
             overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
-        channel = await guild.create_text_channel(f"application-{case.pk}", category=category, overwrites=overwrites, topic=f"Ticket Owner: {member.id} | Recruitment case {case.pk}")
+        channel = await guild.create_text_channel(f"application-{case.pk}", category=category, overwrites=overwrites, topic=f"Ticket Owner: <@{member.id}> | Recruitment case {case.pk}")
         await db(store.update_case)(case.pk, ticket_channel_id=channel.id)
         thread = await tracking.create_thread(name=f"tracking-{case.pk}", type=discord.ChannelType.public_thread, auto_archive_duration=1440)
         await db(store.update_case)(case.pk, tracking_thread_id=thread.id)
