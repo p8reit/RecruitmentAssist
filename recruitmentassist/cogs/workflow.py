@@ -72,11 +72,25 @@ class ApplicationPanel(discord.ui.View):
 class WorkflowCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.panel = ApplicationPanel(self)
-        bot.add_view(self.panel)
+        # AuthBot loads extensions synchronously before its event loop starts.
+        self.panel = None
+
+    def ensure_panel(self):
+        if self.panel is None:
+            panel = ApplicationPanel(self)
+            self.bot.add_view(panel)
+            self.panel = panel
+        return self.panel
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        # Register persistent component callbacks once, including after restart.
+        self.ensure_panel()
 
     def cog_unload(self):
-        self.panel.stop()
+        if self.panel is not None:
+            self.panel.stop()
+            self.panel = None
 
     tickets = discord.SlashCommandGroup("recruitment-ticket", "Recruitment ticket workflow", guild_ids=[int(settings.DISCORD_GUILD_ID)])
 
@@ -121,7 +135,7 @@ class WorkflowCog(commands.Cog):
             channel = ctx.guild.get_channel(cfg.panel_channel_id)
             if not isinstance(channel, discord.TextChannel):
                 raise ValueError("Panel channel missing.")
-            message = await channel.send(embed=discord.Embed(title="Join Aegis Victorium", description="Open a private application ticket to speak with recruitment and complete your Alliance Auth application."), view=self.panel, allowed_mentions=MENTIONS)
+            message = await channel.send(embed=discord.Embed(title="Join Aegis Victorium", description="Open a private application ticket to speak with recruitment and complete your Alliance Auth application."), view=self.ensure_panel(), allowed_mentions=MENTIONS)
             from recruitmentassist.models import RecruitmentConfiguration
             await db(RecruitmentConfiguration.objects.filter(pk=cfg.pk).update)(panel_message_id=message.id, enabled=True)
             await ctx.followup.send("Application panel published.", ephemeral=True)
