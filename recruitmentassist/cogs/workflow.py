@@ -1,5 +1,7 @@
 """Discord ticket workflow. No applicant data is sent to external services."""
 import logging
+import io
+import json
 import discord
 from discord.ext import commands
 from asgiref.sync import sync_to_async
@@ -20,36 +22,86 @@ async def staff(ctx, admin=False):
     return not admin and await db(authorized)(ctx.author.id)
 
 
+def private_channel(guild, channel, roles):
+    # A managed bot-specific role is safe; shared bot roles are not.
+    allowed = {r.id for r in roles} | {guild.me.id}
+    allowed.update(r.id for r in guild.me.roles if r.is_bot_managed()
+                   and getattr(r.tags, "bot_id", None) == guild.me.id)
+    if channel.permissions_for(guild.default_role).view_channel:
+        raise ValueError(f"#{channel.name}: deny @everyone View Channel.")
+    for target, overwrite in channel.overwrites.items():
+        if overwrite.view_channel is True and target.id not in allowed:
+            raise ValueError(f"#{channel.name}: unexpected View Channel grant for {target.name} (ID {target.id}).")
+    for role in guild.roles:
+        if role.id not in allowed and not role.permissions.administrator and channel.permissions_for(role).view_channel:
+            raise ValueError(f"#{channel.name}: exposes non-staff role {role.name} (ID {role.id}).")
+    for member in channel.members:
+        if member.id != guild.me.id and not member.guild_permissions.administrator and not any(r in member.roles for r in roles):
+            raise ValueError(f"#{channel.name}: exposes non-staff member ID {member.id}.")
+    if not all(channel.permissions_for(r).view_channel for r in roles):
+        raise ValueError(f"#{channel.name}: both staff roles need View Channel.")
+
+
 def destinations(guild, cfg):
     ticket = guild.get_channel(cfg.ticket_category_id)
     tracking = guild.get_channel(cfg.tracking_channel_id)
     archive = guild.get_channel(cfg.archive_category_id)
     roles = [guild.get_role(cfg.recruiter_role_id), guild.get_role(cfg.command_role_id)]
-    if not isinstance(ticket, discord.CategoryChannel) or not isinstance(archive, discord.CategoryChannel) or not isinstance(tracking, discord.TextChannel):
-        raise ValueError("Ticket, tracking or archive destination is missing.")
-    if ticket.id == archive.id or any(r is None or r.is_default() for r in roles):
-        raise ValueError("Invalid categories or staff roles.")
-    # Allow only explicitly approved roles and the bot in the tracking parent.
-    allowed = {r.id for r in roles} | {guild.me.id}
-    if tracking.permissions_for(guild.default_role).view_channel:
-        raise ValueError("Tracking parent must deny @everyone View Channel.")
-    for target, overwrite in tracking.overwrites.items():
-        if overwrite.view_channel is True and target.id not in allowed:
-            raise ValueError("Tracking parent has an unexpected View Channel grant.")
-    for role in guild.roles:
-        if role.id not in allowed and not role.permissions.administrator and tracking.permissions_for(role).view_channel:
-            raise ValueError("Tracking parent exposes a non-staff role.")
-    for member in tracking.members:
-        if member.id != guild.me.id and not member.guild_permissions.administrator and not any(r in member.roles for r in roles):
-            raise ValueError("Tracking parent exposes a non-staff member.")
+    if not isinstance(ticket, discord.CategoryChannel):
+        raise ValueError("Active ticket destination must be a category.")
+    if not isinstance(tracking, discord.TextChannel):
+        raise ValueError("Tracking destination must be a text channel.")
+    if not isinstance(archive, (discord.CategoryChannel, discord.TextChannel)):
+        raise ValueError("Archive must be a category or private transcript text channel.")
+    if any(r is None or r.is_default() for r in roles):
+        raise ValueError("Recruiter and Command roles must exist and cannot be @everyone.")
+    if ticket.id == archive.id:
+        raise ValueError("Active and archive categories must be different; alternatively select a transcript text channel.")
+    if tracking.id == archive.id or cfg.panel_channel_id in (tracking.id, archive.id):
+        raise ValueError("Panel, tracking and transcript channels must be distinct.")
+    private_channel(guild, tracking, roles)
     p = tracking.permissions_for(guild.me)
-    if not (p.view_channel and p.send_messages and p.create_public_threads and p.send_messages_in_threads and p.manage_threads):
-        raise ValueError("Bot lacks tracking thread permissions.")
-    if not all(tracking.permissions_for(r).view_channel and tracking.permissions_for(r).send_messages_in_threads for r in roles):
-        raise ValueError("Staff roles need tracking access and thread messaging.")
-    if not all(c.permissions_for(guild.me).manage_channels for c in (ticket, archive)):
-        raise ValueError("Bot needs Manage Channels in ticket and archive categories.")
+    if not (p.view_channel and p.send_messages and p.create_public_threads and p.send_messages_in_threads and p.manage_threads and p.read_message_history):
+        raise ValueError(f"#{tracking.name}: bot lacks tracking thread or history permissions.")
+    if not all(tracking.permissions_for(r).send_messages_in_threads for r in roles):
+        raise ValueError(f"#{tracking.name}: staff need Send Messages in Threads.")
+    if not ticket.permissions_for(guild.me).manage_channels:
+        raise ValueError("Bot needs Manage Channels in the active category.")
+    if isinstance(archive, discord.CategoryChannel):
+        if not archive.permissions_for(guild.me).manage_channels:
+            raise ValueError("Bot needs Manage Channels in archive category.")
+    else:
+        private_channel(guild, archive, roles)
+        p = archive.permissions_for(guild.me)
+        if not (p.view_channel and p.send_messages and p.attach_files and p.read_message_history):
+            raise ValueError(f"#{archive.name}: bot needs View Channel, Send Messages, Attach Files and Read Message History.")
     return ticket, tracking, archive, roles
+
+
+async def transcript_bytes(channel, case_id, byte_limit):
+    # Bound memory and fail closed rather than truncate a conversation.
+    rows = []
+    used = 0
+    limit = min(byte_limit, 8 * 1024 * 1024)
+    async for message in channel.history(limit=None, oldest_first=True):
+        row = {
+            "id": message.id, "author_id": message.author.id,
+            "author": str(message.author), "created_at": message.created_at.isoformat(),
+            "edited_at": message.edited_at.isoformat() if message.edited_at else None,
+            "content": message.content,
+            "attachments": [{"filename": a.filename, "url": a.url, "size": a.size} for a in message.attachments],
+            "embeds": [e.to_dict() for e in message.embeds],
+        }
+        encoded = json.dumps(row, ensure_ascii=False).encode("utf-8")
+        used += len(encoded) + 2
+        if used > limit - 512:
+            raise ValueError("Transcript exceeds safe upload size; original ticket retained.")
+        rows.append(row)
+    data = json.dumps({"case_id": case_id, "channel_id": channel.id, "messages": rows},
+                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > limit:
+        raise ValueError("Transcript exceeds safe upload size; original ticket retained.")
+    return data
 
 
 class ApplicationPanel(discord.ui.View):
@@ -74,6 +126,7 @@ class WorkflowCog(commands.Cog):
         self.bot = bot
         # AuthBot loads extensions synchronously before its event loop starts.
         self.panel = None
+        self.closing = set()
 
     def ensure_panel(self):
         if self.panel is None:
@@ -96,7 +149,7 @@ class WorkflowCog(commands.Cog):
 
     @tickets.command(name="setup", description="Configure recruitment tickets (Command)")
     async def configure(self, ctx, panel: discord.TextChannel, category: discord.CategoryChannel,
-                        tracking: discord.TextChannel, archive: discord.CategoryChannel,
+                        tracking: discord.TextChannel, archive: discord.Option(discord.SlashCommandOptionType.channel, channel_types=[discord.ChannelType.category, discord.ChannelType.text]),
                         recruiter: discord.Role, command: discord.Role, form_id: int,
                         application_url: str, dossier_url_template: str):
         await ctx.defer(ephemeral=True)
@@ -106,6 +159,7 @@ class WorkflowCog(commands.Cog):
         from aa_recruitment.models import ApplicationForm
         try:
             store.validate_urls(application_url, dossier_url_template)
+            await db(store.validate_routes)(form_id, application_url, dossier_url_template)
             if not await db(ApplicationForm.objects.filter(pk=form_id).exists)():
                 raise ValueError("Application form not found.")
             values = dict(panel_channel_id=panel.id, ticket_category_id=category.id,
@@ -121,6 +175,30 @@ class WorkflowCog(commands.Cog):
             await ctx.followup.send("Saved; publish the panel to enable applications.", ephemeral=True)
         except ValueError as exc:
             await ctx.followup.send(str(exc), ephemeral=True)
+
+    @tickets.command(name="diagnose", description="Inspect saved configuration and permissions (Command)")
+    async def diagnose(self, ctx):
+        await ctx.defer(ephemeral=True)
+        if not await staff(ctx, True):
+            return await ctx.followup.send("Command authorization required.", ephemeral=True)
+        cfg = await db(store.config)(ctx.guild.id)
+        if not cfg:
+            return await ctx.followup.send("No saved configuration. Run setup first.", ephemeral=True)
+        report = [
+            f"Enabled: {cfg.enabled} | Form: {cfg.application_form_id}",
+            f"Panel: <#{cfg.panel_channel_id}> | Active: <#{cfg.ticket_category_id}>",
+            f"Tracking: <#{cfg.tracking_channel_id}> | Archive: <#{cfg.archive_category_id}>",
+            f"Recruiter: <@&{cfg.recruiter_role_id}> | Command: <@&{cfg.command_role_id}>",
+            f"Application: {cfg.application_url}",
+            f"Dossier: {cfg.dossier_url_template}",
+        ]
+        try:
+            destinations(ctx.guild, cfg)
+            await db(store.validate_routes)(cfg.application_form_id, cfg.application_url, cfg.dossier_url_template)
+            report.append("Destination permissions and Auth routes: PASS")
+        except ValueError as exc:
+            report.append(str(exc))
+        await ctx.followup.send("\n".join(report)[:1900], ephemeral=True, allowed_mentions=MENTIONS)
 
     @tickets.command(name="panel", description="Publish permanent application panel (Command)")
     async def publish(self, ctx):
@@ -240,6 +318,9 @@ class WorkflowCog(commands.Cog):
         case = await db(store.case_for_channel)(ctx.guild.id, ctx.channel.id)
         if not cfg or not case:
             return await ctx.followup.send("No active case here.", ephemeral=True)
+        if case.pk in self.closing:
+            return await ctx.followup.send("Case closure is already in progress.", ephemeral=True)
+        self.closing.add(case.pk)
         try:
             _, tracking, archive, roles = destinations(ctx.guild, cfg)
             channel = await self.bot.fetch_channel(case.ticket_channel_id)
@@ -250,13 +331,48 @@ class WorkflowCog(commands.Cog):
                           ctx.guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True, read_message_history=True)}
             for role in roles:
                 overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True)
-            await channel.edit(category=archive, overwrites=overwrites, sync_permissions=False)
+            if isinstance(archive, discord.CategoryChannel):
+                await channel.edit(category=archive, overwrites=overwrites, sync_permissions=False)
+            else:
+                # Freeze applicant access before reading history. Any failure leaves
+                # the source intact for staff to reconcile; never delete on failure.
+                await channel.edit(overwrites=overwrites)
+                channel = await self.bot.fetch_channel(channel.id)
+                private_channel(ctx.guild, channel, roles)
+                data = await transcript_bytes(channel, case.pk, ctx.guild.filesize_limit)
+                archive = await self.bot.fetch_channel(archive.id)
+                private_channel(ctx.guild, archive, roles)
+                message = await archive.send(
+                    f"Recruitment case #{case.pk} | Applicant ID: {case.applicant_discord_id}",
+                    file=discord.File(io.BytesIO(data), filename=f"recruitment-{case.pk}.json"),
+                    allowed_mentions=MENTIONS,
+                )
+                saved = await archive.fetch_message(message.id)
+                if not saved.attachments or await saved.attachments[0].read() != data:
+                    raise ValueError("Transcript verification failed; original ticket retained.")
+                await db(store.update_case)(case.pk, transcript_message_id=saved.id)
             await thread.edit(archived=True, locked=True)
-            from django.utils import timezone
-            await db(store.update_case)(case.pk, active_key=None, closed_at=timezone.now())
+            if isinstance(archive, discord.TextChannel):
+                # Mark closed before deletion: failure leaves a private source,
+                # never a dangling active reservation after successful deletion.
+                from django.utils import timezone
+                await db(store.update_case)(case.pk, active_key=None, closed_at=timezone.now())
+                try:
+                    await channel.delete(reason=f"Verified recruitment transcript case {case.pk}")
+                except discord.HTTPException:
+                    log.exception("Archived ticket deletion failed for case %s", case.pk)
+                    return await ctx.followup.send("Transcript verified and case closed; source channel remains private and requires manual deletion.", ephemeral=True)
+            else:
+                from django.utils import timezone
+                await db(store.update_case)(case.pk, active_key=None, closed_at=timezone.now())
             await ctx.followup.send("Ticket archived; AA Recruitment decision unchanged.", ephemeral=True)
         except ValueError as exc:
             await ctx.followup.send(str(exc), ephemeral=True)
+        except Exception:
+            log.exception("Recruitment closure failed for case %s", case.pk)
+            await ctx.followup.send("Closure incomplete. Check the private source and archive before retrying.", ephemeral=True)
+        finally:
+            self.closing.discard(case.pk)
 
 
 def setup(bot):
