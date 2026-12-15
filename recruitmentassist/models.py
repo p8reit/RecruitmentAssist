@@ -26,6 +26,7 @@ class RecruitmentCase(models.Model):
     application_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True)
     ticket_message_id = models.BigIntegerField(null=True, blank=True)
     tracking_message_id = models.BigIntegerField(null=True, blank=True)
+    transcript_message_id = models.BigIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     closed_at = models.DateTimeField(null=True, blank=True)
