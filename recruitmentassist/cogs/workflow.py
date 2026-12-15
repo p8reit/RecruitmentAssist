@@ -81,6 +81,7 @@ def destinations(guild, cfg):
 async def transcript_bytes(channel, case_id, byte_limit):
     # Bound memory and fail closed rather than truncate a conversation.
     rows = []
+    has_attachments = False
     used = 0
     limit = min(byte_limit, 8 * 1024 * 1024)
     async for message in channel.history(limit=None, oldest_first=True):
@@ -90,8 +91,10 @@ async def transcript_bytes(channel, case_id, byte_limit):
             "edited_at": message.edited_at.isoformat() if message.edited_at else None,
             "content": message.content,
             "attachments": [{"filename": a.filename, "url": a.url, "size": a.size} for a in message.attachments],
+            "components": [c.to_dict() for c in message.components],
             "embeds": [e.to_dict() for e in message.embeds],
         }
+        has_attachments = has_attachments or bool(message.attachments or getattr(message, "stickers", None) or getattr(message, "poll", None))
         encoded = json.dumps(row, ensure_ascii=False).encode("utf-8")
         used += len(encoded) + 2
         if used > limit - 512:
@@ -101,7 +104,7 @@ async def transcript_bytes(channel, case_id, byte_limit):
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(data) > limit:
         raise ValueError("Transcript exceeds safe upload size; original ticket retained.")
-    return data
+    return data, has_attachments
 
 
 class ApplicationPanel(discord.ui.View):
@@ -156,12 +159,9 @@ class WorkflowCog(commands.Cog):
         if not await staff(ctx, True):
             return await ctx.followup.send("Command authorization required.", ephemeral=True)
         from recruitmentassist.models import RecruitmentConfiguration
-        from aa_recruitment.models import ApplicationForm
         try:
             store.validate_urls(application_url, dossier_url_template)
             await db(store.validate_routes)(form_id, application_url, dossier_url_template)
-            if not await db(ApplicationForm.objects.filter(pk=form_id).exists)():
-                raise ValueError("Application form not found.")
             values = dict(panel_channel_id=panel.id, ticket_category_id=category.id,
                           tracking_channel_id=tracking.id, archive_category_id=archive.id,
                           recruiter_role_id=recruiter.id, command_role_id=command.id,
@@ -236,7 +236,11 @@ class WorkflowCog(commands.Cog):
         cfg = await db(store.config)(guild.id)
         if not cfg or not cfg.enabled or interaction.channel_id != cfg.panel_channel_id or interaction.message.id != cfg.panel_message_id:
             raise ValueError("This application panel is no longer active.")
-        category, tracking, _, roles = destinations(guild, cfg)
+        try:
+            category, tracking, _, roles = destinations(guild, cfg)
+        except ValueError:
+            log.warning("Recruitment destinations failed validation in guild %s", guild.id)
+            raise ValueError("Application temporarily unavailable. Contact recruitment.") from None
         if member.guild_permissions.administrator or any(r in member.roles for r in roles):
             raise ValueError("Staff cannot open applicant tickets from this panel.")
         case, created = await db(store.reserve)(guild.id, member.id)
@@ -334,12 +338,19 @@ class WorkflowCog(commands.Cog):
             if isinstance(archive, discord.CategoryChannel):
                 await channel.edit(category=archive, overwrites=overwrites, sync_permissions=False)
             else:
+                if ctx.channel.id != thread.id:
+                    raise ValueError("Run close from the private tracking thread for transcript archival.")
                 # Freeze applicant access before reading history. Any failure leaves
                 # the source intact for staff to reconcile; never delete on failure.
                 await channel.edit(overwrites=overwrites)
                 channel = await self.bot.fetch_channel(channel.id)
                 private_channel(ctx.guild, channel, roles)
-                data = await transcript_bytes(channel, case.pk, ctx.guild.filesize_limit)
+                p = channel.permissions_for(ctx.guild.me)
+                if not (p.view_channel and p.read_message_history and p.manage_channels):
+                    raise ValueError("Bot lacks source history or management permissions; original ticket retained.")
+                if not self.bot.intents.message_content:
+                    raise ValueError("Message Content intent required for complete transcripts.")
+                data, has_attachments = await transcript_bytes(channel, case.pk, ctx.guild.filesize_limit)
                 archive = await self.bot.fetch_channel(archive.id)
                 private_channel(ctx.guild, archive, roles)
                 message = await archive.send(
@@ -357,6 +368,12 @@ class WorkflowCog(commands.Cog):
                 # never a dangling active reservation after successful deletion.
                 from django.utils import timezone
                 await db(store.update_case)(case.pk, active_key=None, closed_at=timezone.now())
+                if has_attachments:
+                    return await ctx.followup.send("Transcript verified and case closed. Source retained privately because attachment URLs are not durable backups.", ephemeral=True)
+                # Verify no message changed between the snapshot and closure.
+                current_data, current_attachments = await transcript_bytes(channel, case.pk, ctx.guild.filesize_limit)
+                if current_data != data or current_attachments:
+                    return await ctx.followup.send("Transcript verified and case closed, but source changed during archival. Source retained for manual review.", ephemeral=True)
                 try:
                     await channel.delete(reason=f"Verified recruitment transcript case {case.pk}")
                 except discord.HTTPException:
