@@ -1,5 +1,7 @@
 """Discord ticket workflow. No applicant data is sent to external services."""
 import logging
+import re
+import unicodedata
 import io
 import json
 import discord
@@ -83,6 +85,16 @@ def destinations(guild, cfg):
         if not (p.view_channel and p.send_messages and p.attach_files and p.read_message_history):
             raise ValueError(f"#{archive.name}: bot needs View Channel, Send Messages, Attach Files and Read Message History.")
     return ticket, tracking, archive, roles
+
+
+def ticket_name(display_name, case_id):
+    suffix = f"-app-{case_id}"
+    normalized = unicodedata.normalize("NFKC", display_name).lower()
+    name = re.sub(r"[^\w-]+", "-", normalized)
+    name = re.sub(r"[-_]+", "-", name).strip("-")
+    # Keep Discord's 100-character channel limit and the unique case suffix.
+    name = name[:100 - len(suffix)].rstrip("-") or "player"
+    return name + suffix
 
 
 def applicant_allowed(member, roles):
@@ -269,7 +281,7 @@ class WorkflowCog(commands.Cog):
                       member: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, create_public_threads=False, create_private_threads=False)}
         for role in roles:
             overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
-        channel = await guild.create_text_channel(f"application-{case.pk}", category=category, overwrites=overwrites, topic=f"Ticket Owner: <@{member.id}> | Recruitment case {case.pk}")
+        channel = await guild.create_text_channel(ticket_name(member.display_name, case.pk), category=category, overwrites=overwrites, topic=f"Ticket Owner: <@{member.id}> | Recruitment case {case.pk}")
         await db(store.update_case)(case.pk, ticket_channel_id=channel.id)
         thread = await tracking.create_thread(name=f"tracking-{case.pk}", type=discord.ChannelType.public_thread, auto_archive_duration=1440)
         await db(store.update_case)(case.pk, tracking_thread_id=thread.id)
