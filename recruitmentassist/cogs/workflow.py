@@ -26,7 +26,8 @@ def private_channel(guild, channel, roles):
     # A managed bot-specific role is safe; shared bot roles are not.
     allowed = {r.id for r in roles} | {guild.me.id}
     allowed.update(r.id for r in guild.me.roles if r.is_bot_managed()
-                   and getattr(r.tags, "bot_id", None) == guild.me.id)
+                   and getattr(r.tags, "bot_id", None) == guild.me.id
+                   and all(m.id == guild.me.id for m in r.members))
     if channel.permissions_for(guild.default_role).view_channel:
         raise ValueError(f"#{channel.name}: deny @everyone View Channel.")
     for target, overwrite in channel.overwrites.items():
@@ -49,6 +50,9 @@ def destinations(guild, cfg):
     roles = [guild.get_role(cfg.recruiter_role_id), guild.get_role(cfg.command_role_id)]
     if not isinstance(ticket, discord.CategoryChannel):
         raise ValueError("Active ticket destination must be a category.")
+    panel = guild.get_channel(cfg.panel_channel_id)
+    if not isinstance(panel, discord.TextChannel):
+        raise ValueError("Panel destination must be a text channel.")
     if not isinstance(tracking, discord.TextChannel):
         raise ValueError("Tracking destination must be a text channel.")
     if not isinstance(archive, (discord.CategoryChannel, discord.TextChannel)):
@@ -59,6 +63,9 @@ def destinations(guild, cfg):
         raise ValueError("Active and archive categories must be different; alternatively select a transcript text channel.")
     if tracking.id == archive.id or cfg.panel_channel_id in (tracking.id, archive.id):
         raise ValueError("Panel, tracking and transcript channels must be distinct.")
+    p = panel.permissions_for(guild.me)
+    if not (p.view_channel and p.send_messages and p.embed_links):
+        raise ValueError(f"#{panel.name}: bot needs View Channel, Send Messages and Embed Links.")
     private_channel(guild, tracking, roles)
     p = tracking.permissions_for(guild.me)
     if not (p.view_channel and p.send_messages and p.create_public_threads and p.send_messages_in_threads and p.manage_threads and p.read_message_history):
@@ -94,7 +101,7 @@ async def transcript_bytes(channel, case_id, byte_limit):
             "components": [c.to_dict() for c in message.components],
             "embeds": [e.to_dict() for e in message.embeds],
         }
-        has_attachments = has_attachments or bool(message.attachments or getattr(message, "stickers", None) or getattr(message, "poll", None))
+        has_attachments = has_attachments or bool(message.attachments or getattr(message, "stickers", None) or getattr(message, "poll", None) or message.type != discord.MessageType.default and message.type != discord.MessageType.reply)
         encoded = json.dumps(row, ensure_ascii=False).encode("utf-8")
         used += len(encoded) + 2
         if used > limit - 512:
@@ -368,8 +375,10 @@ class WorkflowCog(commands.Cog):
                 # never a dangling active reservation after successful deletion.
                 from django.utils import timezone
                 await db(store.update_case)(case.pk, active_key=None, closed_at=timezone.now())
-                if has_attachments:
-                    return await ctx.followup.send("Transcript verified and case closed. Source retained privately because attachment URLs are not durable backups.", ephemeral=True)
+                if not getattr(settings, "RECRUITMENT_DELETE_VERIFIED_TICKETS", False):
+                    return await ctx.followup.send("Transcript verified and case closed. Private source retained (automatic deletion is disabled).", ephemeral=True)
+                if has_attachments or channel.threads or any([t async for t in channel.archived_threads(limit=1)]):
+                    return await ctx.followup.send("Transcript verified and case closed. Source retained privately because attachments, special messages or threads require preservation.", ephemeral=True)
                 # Verify no message changed between the snapshot and closure.
                 current_data, current_attachments = await transcript_bytes(channel, case.pk, ctx.guild.filesize_limit)
                 if current_data != data or current_attachments:
