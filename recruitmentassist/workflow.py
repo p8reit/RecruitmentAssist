@@ -81,3 +81,24 @@ def application_status(case_id):
     return f"Application #{app.pk} | {app.get_status_display()} | " + (
         "Vetting report available" if report else "Vetting report not available"
     )
+
+
+def validate_routes(form_id, application_url, dossier_template):
+    from django.urls import resolve, Resolver404
+    from aa_recruitment.models import ApplicationForm
+    validate_urls(application_url, dossier_template)
+    form = ApplicationForm.objects.filter(pk=form_id).first()
+    if form is None:
+        raise ValueError("Application form not found.")
+    try:
+        applicant = resolve(urlsplit(application_url).path)
+        dossier = resolve(urlsplit(dossier_template.replace("{id}", "987654321")).path)
+    except Resolver404 as exc:
+        raise ValueError("Application or dossier URL does not resolve in this Auth installation.") from exc
+    for match in (applicant, dossier):
+        if not getattr(match.func, "__module__", "").startswith("aa_recruitment."):
+            raise ValueError("Both URLs must resolve to AA Recruitment views.")
+    if applicant.kwargs.get("slug") != form.slug or not applicant.route.endswith("apply/<slug:slug>/"):
+        raise ValueError("Application URL must target the selected recruitment form.")
+    if dossier.kwargs.get("application_id") != 987654321 or not dossier.route.endswith("recruiter/application/<int:application_id>/"):
+        raise ValueError("Dossier URL must target the recruiter application detail.")
