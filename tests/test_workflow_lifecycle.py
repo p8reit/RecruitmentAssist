@@ -18,12 +18,19 @@ class WorkflowLifecycleTests(unittest.TestCase):
             from unittest.mock import Mock
             from django.conf import settings
             settings.configure(DISCORD_GUILD_ID=123)
-            from recruitmentassist.cogs.workflow import WorkflowCog
+            import discord
+            from recruitmentassist.cogs.workflow import WorkflowCog, transcript_bytes, private_channel
 
             bot = Mock()
             cog = WorkflowCog(bot)
             assert cog.panel is None
             bot.add_view.assert_not_called()
+            group = next(c for c in cog.get_commands() if c.name == "recruitment-ticket")
+            options = group.to_dict()["options"]
+            setup = next(c for c in options if c["name"] == "setup")
+            archive = next(o for o in setup["options"] if o["name"] == "archive")
+            assert set(archive["channel_types"]) == {0, 4}, archive
+            assert any(c["name"] == "diagnose" for c in options)
 
             async def ready():
                 await cog.on_ready()
@@ -36,6 +43,28 @@ class WorkflowLifecycleTests(unittest.TestCase):
                 bot.add_view.assert_called_once_with(panel)
                 cog.cog_unload()
                 assert cog.panel is None
+                from datetime import datetime, timezone
+                from types import SimpleNamespace
+                import json
+                msg = SimpleNamespace(id=1, author=SimpleNamespace(id=2),
+                    created_at=datetime.now(timezone.utc), edited_at=None,
+                    content="test message", attachments=[], components=[], embeds=[],
+                    type=discord.MessageType.default)
+                async def history(**kwargs):
+                    yield msg
+                channel = SimpleNamespace(id=3, history=history)
+                data, retained = await transcript_bytes(channel, 4, 8192)
+                assert json.loads(data)["messages"][0]["content"] == "test message"
+                assert not retained
+                msg.attachments = [SimpleNamespace(filename="test.png", url="https://example.invalid/file", size=12)]
+                data, retained = await transcript_bytes(channel, 4, 8192)
+                assert retained
+                try:
+                    await transcript_bytes(channel, 4, 100)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Oversized transcript accepted")
 
             asyncio.run(ready())
         """)
