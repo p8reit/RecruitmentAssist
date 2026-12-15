@@ -1,4 +1,4 @@
-# RecruitmentAssist 0.2.0a2
+# RecruitmentAssist 0.2.0a3
 
 Alliance Auth / AuthBot alpha. Rejection reports remain private and read-only. Acceptance templates may be posted by explicit command invocation. No DMs, external AI or new ESI scopes.
 
@@ -33,7 +33,7 @@ Set RECRUITMENT_AUTH_ORIGIN = "https://your-auth-domain" in local.py.
 Use existing RECRUITMENT_ADMIN_GROUP_IDS for Command and existing
 RECRUITMENT_ALLOWED_GROUP_IDS for recruiters. Existing commands unchanged.
 
-Create a test application category, separate archive category, and a staff-only
+Create a test application category, a separate archive category or private transcript text channel, and a staff-only
 tracking text channel (deny @everyone View Channel; allow Recruitment,
 Command and the bot only). Discord administrators bypass channel permissions.
 The bot needs Manage Channels, Manage Threads, Create Public Threads and
@@ -55,4 +55,12 @@ an administrator must inspect and reconcile partial resources before clearing it
 No automatic cleanup of orphaned channels. Do not deploy before migration,
 permission isolation and restart tests pass. Keep Ticket Tool enabled during tests.
 
-0.2.0a2 defers persistent view registration to the running event loop. The startup lifecycle regression test requires the AuthBot runtime dependencies. No new migration is needed.
+0.2.0a3 defers persistent view registration to the running event loop. The startup lifecycle regression test requires the AuthBot runtime dependencies. No new migration is needed.
+
+## 0.2.0a3 archive and diagnostics
+
+Setup accepts a category or private text channel as archive. The existing archive_category_id field stores either destination ID for backward compatibility. Both tracking and transcript channels must deny public access; only configured staff and Patrick's own managed role/member may have explicit grants. Discord administrators inherently bypass overwrites. Shared bot roles are not allowed. Diagnose shows saved configuration and checks local AA Recruitment routes and permissions. Setup rejects an application URL with the wrong form slug or a dossier URL with the wrong route. No external HTTP requests are used.
+
+Run migrate recruitmentassist before restarting. The new nullable transcript_message_id stores the verified archive message. In transcript mode run close from the tracking thread; applicant access is removed before export, JSON history is bounded to 8 MiB or the guild limit, uploaded and downloaded for byte verification. Failed exports retain the original source for staff reconciliation. By default the source remains private even after successful export. Only after live acceptance testing set RECRUITMENT_DELETE_VERIFIED_TICKETS = True to enable deletion of verified text-only tickets. Tickets with attachments, stickers, polls, special message types or detectable threads remain private; attachment references are not durable copies. Do not manually delete those channels until the attachment contents are separately backed up. Discord administrators can still alter history; do not edit during closure. One bot process only; failed/retried exports may leave duplicate archive messages. No automatic cleanup or recovery of partial cases. Keep Ticket Tool active during qualification.
+
+Additional arbitrary staff roles deliberately not added: existing Recruitment and Command roles are the explicit authorization boundary. This release requires live permission, migration, route, close and restart tests before enabling automatic deletion.
