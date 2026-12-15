@@ -19,7 +19,7 @@ class WorkflowLifecycleTests(unittest.TestCase):
             from django.conf import settings
             settings.configure(DISCORD_GUILD_ID=123)
             import discord
-            from recruitmentassist.cogs.workflow import WorkflowCog, transcript_bytes, private_channel, applicant_allowed
+            from recruitmentassist.cogs.workflow import WorkflowCog, transcript_bytes, private_channel, applicant_allowed, ticket_name
 
             from types import SimpleNamespace
             role = object()
@@ -32,6 +32,13 @@ class WorkflowLifecycleTests(unittest.TestCase):
             assert applicant_allowed(member, [role])
             settings.RECRUITMENT_ALLOW_STAFF_TEST_APPLICATIONS = False
             assert not applicant_allowed(member, [role])
+
+            assert ticket_name("Twiggs McGee", 12) == "twiggs-mcgee-app-12"
+            assert ticket_name("Captain__Steve!", 13) == "captain-steve-app-13"
+            assert ticket_name("!!!", 14) == "player-app-14"
+            assert ticket_name("ＡＢＣ", 15) == "abc-app-15"
+            long_name = ticket_name("a" * 200, 123)
+            assert len(long_name) == 100 and long_name.endswith("-app-123")
 
             bot = Mock()
             cog = WorkflowCog(bot)
