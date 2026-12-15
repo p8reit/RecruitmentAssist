@@ -85,6 +85,12 @@ def destinations(guild, cfg):
     return ticket, tracking, archive, roles
 
 
+def applicant_allowed(member, roles):
+    if getattr(settings, "RECRUITMENT_ALLOW_STAFF_TEST_APPLICATIONS", False) is True:
+        return True
+    return not (member.guild_permissions.administrator or any(r in member.roles for r in roles))
+
+
 async def transcript_bytes(channel, case_id, byte_limit):
     # Bound memory and fail closed rather than truncate a conversation.
     rows = []
@@ -193,6 +199,7 @@ class WorkflowCog(commands.Cog):
             return await ctx.followup.send("No saved configuration. Run setup first.", ephemeral=True)
         report = [
             f"Enabled: {cfg.enabled} | Form: {cfg.application_form_id}",
+            f"Staff test applications: {getattr(settings, 'RECRUITMENT_ALLOW_STAFF_TEST_APPLICATIONS', False) is True}",
             f"Panel: <#{cfg.panel_channel_id}> | Active: <#{cfg.ticket_category_id}>",
             f"Tracking: <#{cfg.tracking_channel_id}> | Archive: <#{cfg.archive_category_id}>",
             f"Recruiter: <@&{cfg.recruiter_role_id}> | Command: <@&{cfg.command_role_id}>",
@@ -248,7 +255,7 @@ class WorkflowCog(commands.Cog):
         except ValueError:
             log.warning("Recruitment destinations failed validation in guild %s", guild.id)
             raise ValueError("Application temporarily unavailable. Contact recruitment.") from None
-        if member.guild_permissions.administrator or any(r in member.roles for r in roles):
+        if not applicant_allowed(member, roles):
             raise ValueError("Staff cannot open applicant tickets from this panel.")
         case, created = await db(store.reserve)(guild.id, member.id)
         if not created:
