@@ -19,7 +19,19 @@ class WorkflowLifecycleTests(unittest.TestCase):
             from django.conf import settings
             settings.configure(DISCORD_GUILD_ID=123)
             import discord
-            from recruitmentassist.cogs.workflow import WorkflowCog, transcript_bytes, private_channel
+            from recruitmentassist.cogs.workflow import WorkflowCog, transcript_bytes, private_channel, applicant_allowed
+
+            from types import SimpleNamespace
+            role = object()
+            member = SimpleNamespace(guild_permissions=SimpleNamespace(administrator=False), roles=[role])
+            assert not applicant_allowed(member, [role])
+            assert applicant_allowed(member, [])
+            member.guild_permissions.administrator = True
+            assert not applicant_allowed(member, [])
+            settings.RECRUITMENT_ALLOW_STAFF_TEST_APPLICATIONS = True
+            assert applicant_allowed(member, [role])
+            settings.RECRUITMENT_ALLOW_STAFF_TEST_APPLICATIONS = False
+            assert not applicant_allowed(member, [role])
 
             bot = Mock()
             cog = WorkflowCog(bot)
