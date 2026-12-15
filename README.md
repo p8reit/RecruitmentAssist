@@ -68,3 +68,7 @@ Additional arbitrary staff roles deliberately not added: existing Recruitment an
 ### 0.2.0a4 staff applicant testing
 
 Set `RECRUITMENT_ALLOW_STAFF_TEST_APPLICATIONS = True` in Auth local settings and restart AuthBot to let staff and Discord administrators open test applications. Default is False. Existing applicant identity checks, active-case uniqueness, and staff authorization for management commands remain unchanged. Staff retain their normal Discord permissions, so use a separate non-staff account for privacy acceptance testing. Close test cases and disable the setting before public rollout. Diagnose reports the current flag. No schema change.
+
+### 0.2.0a5 applicant channel names
+
+New ticket channels use the initiating Discord member's display name, normalized and shortened as needed, followed by `-app-<case ID>`. The case ID is preserved for uniqueness. Existing channels, permissions, database identifiers and tracking thread names are unchanged. No schema change.
